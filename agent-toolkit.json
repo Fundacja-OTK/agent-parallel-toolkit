@@ -1,0 +1,24 @@
+{
+  "suites": {
+    "unit": {
+      "description": "toolkit self-tests (node:test)",
+      "runs": [{ "cmd": ["node", "--test", "--test-reporter=spec", "test/*.test.js"], "kind": "node-test", "pool": "cpu" }]
+    }
+  },
+  "modes": { "quick": ["unit"], "full": ["unit"] },
+  "changed": {
+    "rules": [
+      { "match": "^(docs/|templates/)|\\.md$|^LICENSE$|^NOTICE$", "suites": null },
+      { "match": "^(scripts|test)/", "suites": ["unit"] }
+    ],
+    "unmatched": ["unit"],
+    "always": ["unit"]
+  },
+  "worktree": { "dir": "../agent-parallel-toolkit-wt", "links": ["node_modules"] },
+  "merge": { "after": [{ "name": "map", "cmd": ["node", "scripts/code-map.js"], "commit": ["docs/MAP.md"], "message": "docs: regenerate map after merge" }], "tests": ["quick"] },
+  "map": {
+    "out": "docs/MAP.md",
+    "sections": [{ "title": "Scripts", "dirs": ["scripts"], "include": "\\.js$" }, { "title": "Docs and templates", "dirs": ["docs", "templates"], "include": "\\.md$", "exclude": "MAP\\.md$" }],
+    "extract": [{ "title": "CLI commands (worktree.js)", "dirs": ["scripts"], "include": "worktree\\.js$", "pattern": "^  if \\(cmd === '(\\w+)'" }]
+  }
+}

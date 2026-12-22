@@ -1,0 +1,13 @@
+{
+  "name": "agent-parallel-toolkit",
+  "version": "0.1.0",
+  "description": "Dependency-free scripts and playbooks for running many AI coding agents in parallel on one repo: machine-wide test queue, terse test output, changed-suite selection, safe worktrees, terse merges, generated repo map.",
+  "license": "Apache-2.0",
+  "private": true,
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "test": "node scripts/check.js quick",
+    "check": "node scripts/check.js",
+    "map": "node scripts/code-map.js"
+  }
+}

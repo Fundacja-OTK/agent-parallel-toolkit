@@ -1,0 +1,39 @@
+{
+  "suites": {
+    "unit":  { "description": "pure functions, mocks", "runs": [{ "cmd": ["node", "--test", "--test-reporter=spec", "tests/unit/**/*.test.js"], "kind": "node-test", "pool": "cpu" }] },
+    "integ": { "description": "real server + in-memory DB, offline", "runs": [{ "cmd": ["node", "--test", "--test-reporter=spec", "tests/integration/**/*.test.js"], "kind": "node-test", "pool": "cpu" }] },
+    "e2e":   { "description": "browser tests printing PASS/FAIL lines", "runs": [{ "cmd": ["node", "tests/e2e/run.js"], "kind": "pass-fail", "pool": "browser", "timeoutSec": 900 }] },
+    "lint":  { "runs": [{ "cmd": ["npx", "eslint", "."], "kind": "exit-code", "pool": "cpu" }] }
+  },
+  "order": ["unit", "lint", "integ", "e2e"],
+  "modes": { "quick": ["unit"], "full": ["unit", "lint", "integ", "e2e"] },
+  "default": "quick",
+  "changed": {
+    "base": ["origin/main", "main"],
+    "rules": [
+      { "match": "^(docs/|\\.plan/)|\\.md$|^LICENSE$", "suites": null },
+      { "match": "^src/server/", "suites": ["integ"] },
+      { "match": "^src/ui/", "suites": ["e2e"] },
+      { "match": "^tests/e2e/", "suites": ["e2e"] },
+      { "match": "^tests/unit/", "suites": [] }
+    ],
+    "extra": [
+      { "match": "^src/shared/", "suites": ["integ", "e2e"] }
+    ],
+    "unmatched": ["unit", "integ"],
+    "always": ["unit"]
+  },
+  "queue": { "name": "agent-toolkit", "pools": { "cpu": 1, "browser": "cpus/4" }, "staleMinutes": 15, "maxWaitMinutes": 20 },
+  "worktree": { "dir": "../myrepo-wt", "branchPrefix": "feat/", "base": "main", "links": ["node_modules"], "neverLink": [".cache"] },
+  "merge": {
+    "revertEolOnly": true,
+    "after": [{ "name": "map", "cmd": ["node", "scripts/code-map.js"], "commit": ["docs/MAP.md"], "message": "docs: regenerate map after merge" }],
+    "tests": ["quick"]
+  },
+  "map": {
+    "out": "docs/MAP.md",
+    "bigFile": 500,
+    "sections": [{ "title": "Server", "dirs": ["src/server"], "include": "\\.(js|ts)$", "exclude": "\\.test\\." }],
+    "extract": [{ "title": "HTTP routes", "dirs": ["src/server"], "include": "\\.(js|ts)$", "pattern": "router\\.(?:get|post|put|delete)\\('([^']+)'" }]
+  }
+}

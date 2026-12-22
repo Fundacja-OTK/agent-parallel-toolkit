@@ -1,0 +1,92 @@
+# agent-parallel-toolkit
+
+Dependency-free scripts and playbooks for running **many AI coding agents in parallel on one repository** — without them overloading
+the machine, colliding on files, drowning in logs, or deleting each other's `node_modules`.
+
+Extracted from a real project where a "wave manager" session ran 6–12 workers at a time (Claude Code subagents, but nothing here is
+tied to one vendor).
+
+## Problems it solves
+
+| Problem | Fix |
+|---|---|
+| N agents start test runs at once; the machine thrashes; timeouts look like failures | **machine-wide test queue** shared by every checkout (`scripts/check.js`) |
+| Agents read thousands of log lines to find one failure | **one line per suite**, failures as names + a few lines |
+| Agents run every suite after every edit | **`changed` mode**: suites chosen from `git diff` via path rules |
+| Parallel agents edit the same files | **one package = one branch = one worktree** with an explicit file scope ([wave manager](docs/wave-manager.md)) |
+| Removing a worktree on Windows deletes the main repo's `node_modules` through a junction | **safe worktrees** (`scripts/worktree.js`) |
+| Merge conflicts and generated files eat the context | **terse merges** with hunks only + regeneration after merge (`scripts/merge-branch.js`) |
+| Agents explore the tree file by file | **generated repo map** that cannot go stale (`scripts/code-map.js`) |
+| CRLF/LF noise shows dozens of fake changes | **revert EOL-only diffs** (`scripts/revert-eol.js`) |
+| Sessions die at usage limits and lose state | **handoff** file convention ([docs/handoff.md](docs/handoff.md)) |
+| "Tests pass" quietly becomes "works in production" | **verification registry** ([docs/verification-registry.md](docs/verification-registry.md)) |
+
+## Quick start
+
+Requires Node ≥ 22 and git. No `npm install`.
+
+```sh
+# 1. copy scripts/ into your repo (or add this repo as a submodule) and create a config
+cp -r agent-parallel-toolkit/scripts ./scripts
+cp agent-parallel-toolkit/agent-toolkit.example.json ./agent-toolkit.json   # edit suites, path rules, worktree dir, map
+
+# 2. use it
+node scripts/check.js --list            # suites and modes
+node scripts/check.js changed           # what your diff needs, one line per suite
+node scripts/worktree.js add login-form # ../<repo>-wt/login-form on feat/login-form, node_modules linked
+node scripts/merge-branch.js feat/login-form e2e
+node scripts/worktree.js remove login-form --delete-branch
+node scripts/code-map.js                # docs/MAP.md for agents
+
+# 3. give agents the rules
+cp agent-parallel-toolkit/templates/CLAUDE.md ./CLAUDE.md      # or AGENTS.md; fill in the <…> parts
+cp agent-parallel-toolkit/templates/agents.md ./docs/agents.md
+```
+
+Example output:
+
+```
+changed 7 files → unit integ e2e
+unit 85/85 ok (6s)
+integ 41/42 FAIL (9s)
+  ✖ refund keeps the original invoice number
+    AssertionError: expected 'INV-2' to equal 'INV-1'
+e2e: waiting for a free test slot (other agents are testing), this suite takes ~40s
+e2e 120/120 ok, queued 35s (77s)
+```
+
+## Configuration (`agent-toolkit.json`)
+
+See [`agent-toolkit.example.json`](agent-toolkit.example.json). Sections:
+
+- `suites` — name → `runs: [{ cmd, kind, pool, env, cwd, timeoutSec }]`. `kind`: `node-test` (node:test spec/TAP), `pass-fail`
+  (`PASS x` / `FAIL x` lines — make custom runners print these), `exit-code`. `cmd[0] = "node"` uses the current Node.
+- `order`, `modes` (`quick`, `full`, your own), `default`.
+- `changed` — `rules` (first match wins; `suites: null` = no tests), `extra` (all matches add), `unmatched`, `always`, `base`.
+- `queue` — `pools` (`cpu: 1`, `browser: "cpus/4"`), `staleMinutes`, `maxWaitMinutes`. `AGENT_TOOLKIT_NOQUEUE=1` or `--no-queue` disables.
+- `worktree` — `dir`, `branchPrefix`, `base`, `links` (linked, not installed), `neverLink`.
+- `merge` — `revertEolOnly`, `after` (regeneration steps that may commit listed paths), `tests`.
+- `map` — `out`, `sections` (files with line counts), `extract` (regex matches with `file:line`), `bigFile`.
+
+## Playbooks
+
+- [Wave manager](docs/wave-manager.md) — continuous waves: plan → parallel workers in worktrees → merge → test → deploy → next.
+- [Worker briefs](docs/worker-brief.md) — what a brief must contain; model by difficulty.
+- [Worktree hygiene](docs/worktrees.md) — junctions, caches, cleanup.
+- [Test queue](docs/test-queue.md) — queue, terse output, `changed`, test tiers, habits.
+- [Token economy](docs/token-economy.md) — output, input, work habits.
+- [Handoff](docs/handoff.md), [verification registry](docs/verification-registry.md), [self-healing update pipeline](docs/self-heal-pipeline.md),
+  [environment pitfalls](docs/pitfalls.md).
+
+Templates: [`templates/`](templates/) — `CLAUDE.md`, `agents.md`, `brief.md`, `wave-report.md`, `handoff.md`, `verification.md`.
+
+## Development
+
+```sh
+node scripts/check.js        # self-tests (node:test, temporary git repos)
+node scripts/code-map.js     # regenerate docs/MAP.md after adding files
+```
+
+## License
+
+Apache License 2.0 — see [LICENSE](LICENSE) and [NOTICE](NOTICE).
