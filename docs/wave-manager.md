@@ -33,9 +33,23 @@ output never reaches the main context.
 4. **Merge** — one branch at a time: `node scripts/merge-branch.js feat/<name> <suites>`. Conflicts print as hunks only. Regenerated files
    are committed by the script. Review the diff of any branch the harness flagged (e.g. it pulled in foreign code).
 5. **Test + deploy** — the narrow suites after each merge, the wide set (`full`) before a release. Deploy with a terse script (≤ 8 lines of output).
-6. **Clean up** — `scripts/worktree.js remove <name> --delete-branch` (unlinks junctions first). Update the handoff file.
+6. **Clean up** — `scripts/worktree.js remove <name> --delete-branch` (refuses if work would be lost). Update the handoff file.
 7. **Next wave** — the manager writes the next plan from: open items in the plan file, "not verified" items, decisions the owner made.
    Stop only when the owner pauses or every remaining item needs an owner decision.
+
+## Two ways to stall a wave
+
+Both look reasonable for one worker and stop everything with twenty.
+
+- **The merger must not wait for its own subagents.** If the session that merges also starts workers and waits for their reports, finished
+  branches pile up behind the slowest worker, and those workers may in turn wait for a merge or a test slot. Separate the roles: one session
+  plans and starts workers; the merger takes whatever branch is ready, does small fixes itself and otherwise returns the branch with a
+  comment. It never blocks on work it delegated.
+- **Authors must not run full suites.** N authors × a 30-minute suite on one machine is a queue of many hours, and every result is outdated
+  after the next merge. Authors run the tests of their own files; the merger runs the wide suites once per batch, with priority in the
+  queue. A bug found then costs one bisect over a few branches, far less than N full runs.
+
+Warning signs: the queue is longer than the wave, the same suite runs in several checkouts, branches are "done" but nobody merges.
 
 ## Rules that save the most time
 

@@ -9,20 +9,21 @@
  *   node scripts/check.js --queue          who holds the machine-wide test slots right now
  *   node scripts/check.js --list           suites and modes
  * Flags: --base <ref> (for changed), --config <file>, --verbose (full log), --no-queue,
- *        --fresh (also run suites that already passed on a tree their later changes do not concern; see lib/memo.js).
- * Env:   AGENT_TOOLKIT_NOQUEUE=1 disables the queue, AGENT_TOOLKIT_ADAPT=0 disables extra slots on an idle machine,
- *        AGENT_TOOLKIT_MEMO=0 disables the pass memo (also off when CI is set).
- * Exit:  0 ok, 1 a suite failed, 2 usage / config error.
+ *        --no-browser  skip every run in the "browser" pool; the last line lists what was skipped,
+ *        --fresh       in `changed`: also run suites remembered as passed (config "memo", off by default).
+ * Env:   AGENT_TOOLKIT_NOQUEUE=1 disables the queue, AGENT_TOOLKIT_PRIORITY=1 goes first (only for whoever merges),
+ *        AGENT_TOOLKIT_ADAPT=0 disables extra slots on an idle machine, AGENT_TOOLKIT_MEMO=0 disables the pass memo.
+ * Exit:  0 ok, 1 a suite failed, 2 usage / config error, 3 not run (waited too long, replaced by a newer run, everything skipped).
  */
+const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { loadConfig, argValue, positional } = require('./lib/config');
-const { createQueue } = require('./lib/queue');
+const { createQueue, QueueGaveUp } = require('./lib/queue');
 const { selectSuites, changedFiles } = require('./lib/changed');
 const { parseOutput } = require('./lib/parse');
 const memoLib = require('./lib/memo');
-const fs = require('node:fs');
-const os = require('node:os');
 
 const argv = process.argv.slice(2);
 const flag = f => argv.includes(f);
@@ -30,11 +31,12 @@ let cfg;
 try { cfg = loadConfig({ file: argValue(argv, '--config') }); } catch (e) { console.error(e.message); process.exit(2); }
 const words = positional(argv, ['--base', '--config']);
 const env = flag('--no-queue') ? { ...process.env, AGENT_TOOLKIT_NOQUEUE: '1' } : process.env;
-const queue = createQueue({ ...cfg.queue, env });
+const queue = createQueue({ ...cfg.queue, env, key: cfg.root });
 
 if (flag('--queue')) {
   const st = queue.status();
-  console.log(st.length ? st.map(s => `${s.pool}: pid ${s.pid}, ${s.ageSec}s`).join('\n') : 'queue: free');
+  const waiting = queue.tickets().map(t => `waiting: ${t.pool}, pid ${t.pid}, ${Math.round((Date.now() - t.since) / 1000)}s${t.prio ? ', priority' : ''}`);
+  console.log([...st.map(s => `${s.pool}: pid ${s.pid}, ${s.ageSec}s`), ...waiting].slice(0, 12).join('\n') || 'queue: free');
   process.exit(0);
 }
 if (flag('--list')) {
@@ -43,16 +45,16 @@ if (flag('--list')) {
   process.exit(0);
 }
 
-const want = new Set(), viaChanged = new Set(), named = new Set();
+const want = new Set();
 for (const w of words.length ? words : [cfg.defaultMode]) {
   if (w === 'changed') {
     const files = changedFiles(cfg.root, argValue(argv, '--base'), cfg.changed.base);
     if (!files) { console.log('changed: no git base — running quick'); (cfg.modes.quick || []).forEach(s => want.add(s)); continue; }
     const s = selectSuites(files, cfg.changed, cfg.order);
     console.log(`changed ${files.length} files → ${s.length ? s.join(' ') : 'nothing to test'}`);
-    s.forEach(x => { want.add(x); viaChanged.add(x); });
-  } else if (cfg.modes[w]) cfg.modes[w].forEach(s => { want.add(s); named.add(s); });
-  else if (cfg.suites[w]) { want.add(w); named.add(w); }
+    s.forEach(x => want.add(x));
+  } else if (cfg.modes[w]) cfg.modes[w].forEach(s => want.add(s));
+  else if (cfg.suites[w]) want.add(w);
   else { console.error(`unknown suite or mode: ${w} (try --list)`); process.exit(2); }
 }
 
@@ -67,28 +69,38 @@ function runTmp() {
 }
 const rmTmp = d => { if (d) try { fs.rmSync(d, { recursive: true, force: true, maxRetries: 2, retryDelay: 200 }); } catch (e) { /* scripts/hygiene.js tmp removes it later */ } };
 
-// Pass memo: skip a suite that passed on a tree whose later changes do not select it.
-const memo = flag('--fresh') || process.env.AGENT_TOOLKIT_MEMO === '0' || process.env.CI ? null : memoLib.open(cfg.root);
-const snap = memo ? memoLib.snapshot(cfg.root) : null;
-const memoEnv = [process.version, ...Object.keys(process.env).filter(k => /^AGENT_TOOLKIT_TEST_/.test(k)).sort().map(k => k + '=' + process.env[k])].join('|');
-const selectFor = paths => new Set(selectSuites(paths, cfg.changed, cfg.order));
-const ago = at => { const m = Math.round((Date.now() - at) / 60000); return m < 60 ? m + ' min' : Math.round(m / 60) + ' h'; };
-
+const poolOf = run => run.pool || ((run.kind || 'exit-code') === 'node-test' ? 'cpu' : 'browser');
+const runsOf = name => cfg.suites[name].runs.filter(r => !flag('--no-browser') || poolOf(r) !== 'browser');
+const selected = cfg.order.filter(s => want.has(s));
+const order = selected.filter(s => runsOf(s).length);
+const skipped = selected.filter(s => runsOf(s).length < cfg.suites[s].runs.length).map(s => (order.includes(s) ? s + ' (partly)' : s));
+const memo = flag('--fresh') || env.CI || env.AGENT_TOOLKIT_MEMO === '0' ? null : memoLib.open(cfg.root, cfg.memo);
 let failed = false;
-for (const name of cfg.order.filter(s => want.has(s))) {
+function finish(code) {
+  if (skipped.length) console.log('skipped (--no-browser): ' + skipped.join(' '));
+  process.exit(failed ? 1 : code);
+}
+for (const [index, name] of order.entries()) {
   const t0 = Date.now();
-  if (memo && snap) {
-    const hit = memo.reusable(name, snap, memoEnv, viaChanged.has(name) && !named.has(name) ? selectFor : null);
-    if (hit) { console.log(`${name} ${hit.pass}/${hit.total} ok (passed ${ago(hit.at)} ago, ${hit.same ? 'tree unchanged' : 'changes do not concern it'}; --fresh = run anyway)`); continue; }
-  }
+  let before = memo && memo.allowed(words, name) ? memo.snapshot() : null;
+  const hit = before && memo.reusable(name, before);
+  if (hit) { console.log(`${name} ${hit.pass}/${hit.pass} ok (passed ${Math.round((Date.now() - hit.at) / 60000)} min ago, nothing it depends on changed; --fresh = run)`); continue; }
   let pass = 0, fail = 0, todo = 0, bad = false, queued = 0;
   const details = [];
-  for (const run of cfg.suites[name].runs) {
+  for (const run of runsOf(name)) {
     const kind = run.kind || 'exit-code';
-    const waited = queue.acquire(run.pool || (kind === 'node-test' ? 'cpu' : 'browser'), () => {
-      const eta = queue.estimate(name);
-      console.log(`${name}: waiting for a free test slot (other agents are testing)${eta ? `, this suite takes ~${eta}s` : ''}`);
-    });
+    let waited;
+    try {
+      waited = queue.acquire(poolOf(run), position => {
+        const eta = queue.estimate(name);
+        console.log(`${name}: waiting for a free test slot, position ${position} (other agents are testing)${eta ? `, this suite takes ~${eta}s` : ''}`);
+      });
+    } catch (e) {
+      if (!(e instanceof QueueGaveUp)) throw e;
+      console.log(`NOT RUN: ${order.slice(index).join(' ')} — ${e.message}`);
+      finish(3);
+    }
+    if (before && waited && run === runsOf(name)[0]) before = memo.snapshot();   // editing while queued is fine: what counts is the tree at start
     if (waited >= 2) queued += waited;
     const cmd = run.cmd.map((c, i) => (i === 0 && c === 'node' ? process.execPath : c));
     const tmp = runTmp();
@@ -113,10 +125,11 @@ for (const name of cfg.order.filter(s => want.has(s))) {
     if (r.status !== 0 || p.fail > 0 || r.error) bad = true;
   }
   failed = failed || bad;
-  if (memo && snap) { if (bad) memo.forget(name); else memo.record(name, snap, memoEnv, { pass, total: pass + fail, todo }); }
   const secs = (Date.now() - t0) / 1000;
   if (!bad) queue.recordDuration(name, secs - queued);
+  if (memo && bad) memo.forget(name);
+  else if (before && pass && runsOf(name).length === cfg.suites[name].runs.length) memo.record(name, before, { pass });
   console.log(`${name} ${pass}/${pass + fail} ${bad ? 'FAIL' : 'ok'}${todo ? `, ${todo} todo` : ''}${queued ? `, queued ${queued}s` : ''} (${secs.toFixed(0)}s)`);
   if (bad && !flag('--verbose')) details.slice(0, 40).forEach(d => console.log('  ' + d));
 }
-process.exit(failed ? 1 : 0);
+finish(order.length || !skipped.length ? 0 : 3);   // everything skipped = nothing was checked

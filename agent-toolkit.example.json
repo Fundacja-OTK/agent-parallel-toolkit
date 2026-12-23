@@ -24,7 +24,8 @@
     "always": ["unit"]
   },
   "queue": { "name": "agent-toolkit", "pools": { "cpu": 1, "browser": "cpus/4" }, "staleMinutes": 15, "maxWaitMinutes": 20 },
-  "worktree": { "dir": "../myrepo-wt", "branchPrefix": "feat/", "base": "main", "links": ["node_modules"], "neverLink": [".cache"] },
+  "worktree": { "dir": "../myrepo-wt", "branchPrefix": "feat/", "base": "main", "links": ["node_modules"], "neverLink": [".cache"], "reproducible": ["node_modules"], "minIdleHours": 3 },
+  "memo": { "suites": { "e2e": ["^tests/unit/"] } },
   "merge": {
     "revertEolOnly": true,
     "after": [{ "name": "map", "cmd": ["node", "scripts/code-map.js"], "commit": ["docs/MAP.md"], "message": "docs: regenerate map after merge" }],

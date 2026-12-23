@@ -1,67 +1,78 @@
 'use strict';
-// Pass memo: a suite that passed on a tree whose later changes do not concern it is not run again.
-// A snapshot maps path -> content hash (index blob for clean files, file hash for modified / untracked ones).
-// A suite recorded at snapshot P is skipped when
-//   - `changed` mode: the paths that differ between P and now select no run of this suite (same rules as `changed`), or
-//   - any other mode: the tree is identical to P.
-// One memo file per checkout in the OS temp dir (never in the repo); entries expire after 24 h; a failing suite loses its entry.
+// Remembers passed suites, so `check.js changed` does not repeat a long suite after an unrelated edit. Off unless configured.
+// A skipped test that should have run is worse than a slow one, therefore:
+//   • only suites listed in config "memo.suites" and only in plain `changed` mode — never for named suites, `full` or in CI;
+//     do not list the suites that gate a deployment;
+//   • the fingerprint is the WHOLE tree (code, shared files, mocks, runner, docs, git-ignored config, installed dependencies, environment).
+//     The only exception are paths you declare harmless per suite: { "e2e": ["^tests/unit/"] }. Path rules from "changed" are NOT
+//     used here: they pick suites for a diff, they do not know what a suite depends on;
+//   • recorded only if the tree did not change while the suite was running; a failure deletes the record.
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 
-const DIR = path.join(os.tmpdir(), 'agent-toolkit-memo');
-const TTL = 24 * 3600 * 1000;
 const sha = b => crypto.createHash('sha1').update(b).digest('hex');
+/** Variables that differ between shells without affecting tests. Everything else counts (stored as a hash only). */
+const ENV_NOISE = /^(_|PWD|OLDPWD|SHLVL|COLUMNS|LINES|WINDOWID|TERM.*|AGENT_TOOLKIT_.*)$/i;
 
-/** { path: hash } of the working tree, or null without git. */
-function snapshot(root) {
-  const git = a => spawnSync('git', a, { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
-  const ls = git(['ls-files', '-s', '-z']), st = git(['status', '--porcelain=v1', '-z', '-uall', '--no-renames']);
-  if (ls.status !== 0 || st.status !== 0) return null;
-  const snap = {};
-  for (const rec of ls.stdout.split('\0')) { const tab = rec.indexOf('\t'); if (tab > 0) snap[rec.slice(tab + 1)] = rec.slice(0, tab).split(' ')[1]; }
-  for (const rec of st.stdout.split('\0')) {
-    if (rec.length < 4) continue;
-    const p = rec.slice(3);
-    try { const f = path.join(root, p); snap[p] = fs.statSync(f).isFile() ? 'w' + sha(fs.readFileSync(f)) : 'd'; } catch (e) { delete snap[p]; }
+function changedPaths(a, b) {
+  return [...new Set([...Object.keys(a), ...Object.keys(b)])].filter(k => a[k] !== b[k]);
+}
+
+function open(root, { suites = {}, skipIgnored = ['node_modules', '.cache'], maxAgeHours = 24 } = {}, { dir = path.join(os.tmpdir(), 'agent-toolkit-memo'), now = Date.now, env = process.env } = {}) {
+  if (!Object.keys(suites).length) return null;
+  const file = path.join(dir, sha(path.resolve(root)).slice(0, 16) + '.json');
+  const git = (...a) => spawnSync('git', ['--no-optional-locks', ...a], { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+
+  /** { path: content id } of the working tree plus environment; null = cannot tell (no memo then). */
+  function snapshot() {
+    const index = git('ls-files', '-s', '-z'), status = git('status', '--porcelain=v1', '-z', '-uall', '--no-renames');
+    const ignored = git('ls-files', '-o', '-i', '--exclude-standard', '--directory', '-z');
+    if (index.status !== 0 || status.status !== 0 || ignored.status !== 0) return null;
+    const snap = {};
+    for (const rec of index.stdout.split('\0')) { const tab = rec.indexOf('\t'); if (tab > 0) snap[rec.slice(tab + 1)] = rec.slice(0, tab).split(' ')[1]; }
+    for (const rec of status.stdout.split('\0')) {
+      if (rec.length < 4) continue;
+      const p = rec.slice(3), abs = path.join(root, p);
+      try { snap[p] = fs.statSync(abs).isFile() ? 'w' + sha(fs.readFileSync(abs)) : 'dir'; } catch (e) { delete snap[p]; }
+    }
+    // git-ignored files (local config, build output): size + mtime only, the content may be secret
+    const add = rel => {
+      if (rel.split('/').some(part => skipIgnored.includes(part))) return;
+      let s; try { s = fs.lstatSync(path.join(root, rel)); } catch (e) { return; }
+      if (s.isDirectory()) fs.readdirSync(path.join(root, rel)).forEach(n => add(rel + '/' + n)); else snap[rel] = `i${s.size}-${s.mtimeMs}`;
+    };
+    try { ignored.stdout.split('\0').filter(Boolean).forEach(p => add(p.replace(/\/$/, ''))); } catch (e) { return null; }
+    let deps = ''; try { deps = sha(fs.readFileSync(path.join(root, 'node_modules/.package-lock.json'))); } catch (e) { /* no npm dependencies */ }
+    snap['\0env'] = sha(JSON.stringify([process.version, new Date(now()).toDateString(), deps, Object.keys(env).filter(k => !ENV_NOISE.test(k)).sort().map(k => [k, env[k]])]));
+    return snap;
   }
-  return snap;
-}
-const snapId = snap => sha(JSON.stringify(Object.keys(snap).sort().map(k => [k, snap[k]]))).slice(0, 16);
-/** Paths whose content differs (including added / removed). */
-function delta(a, b) {
-  const out = [];
-  for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) if (a[k] !== b[k]) out.push(k);
-  return out;
-}
 
-function open(root, dir = DIR, now = Date.now()) {
-  const file = path.join(dir, sha(path.resolve(root).toLowerCase()).slice(0, 16) + '.json');
-  let st = { snaps: {}, pass: {} };
-  try { const o = JSON.parse(fs.readFileSync(file, 'utf8')); if (o && o.snaps && o.pass) st = o; } catch (e) { /* missing / corrupt = empty */ }
-  const save = () => {
-    for (const [s, p] of Object.entries(st.pass)) if (now - p.at > TTL || !st.snaps[p.id]) delete st.pass[s];
-    const used = new Set(Object.values(st.pass).map(p => p.id));
-    for (const id of Object.keys(st.snaps)) if (!used.has(id)) delete st.snaps[id];
-    try { fs.mkdirSync(dir, { recursive: true }); const tmp = file + '.' + process.pid; fs.writeFileSync(tmp, JSON.stringify(st)); fs.renameSync(tmp, file); } catch (e) { /* the memo is optional */ }
-  };
+  // Read from disk on every operation: a parallel run in the same checkout may have recorded a failure.
+  const load = () => { try { const o = JSON.parse(fs.readFileSync(file, 'utf8')); if (o && typeof o === 'object' && !Array.isArray(o)) return o; } catch (e) { /* none */ } return {}; };
+  function save(st) {
+    try { fs.mkdirSync(dir, { recursive: true }); const tmp = `${file}.${process.pid}`; fs.writeFileSync(tmp, JSON.stringify(st)); fs.renameSync(tmp, file); }
+    catch (e) { try { fs.rmSync(file, { force: true }); } catch (e2) { /* ok */ } }   // a failed write must not leave an old pass behind
+  }
+  const allowed = (words, suite) => words.length > 0 && words.every(w => w === 'changed') && Object.hasOwn(suites, suite);
+  function forget(suite) { const st = load(); if (st[suite]) { delete st[suite]; save(st); } }
   return {
-    /**
-     * -> the recorded entry {pass, total, todo, at, same} when the suite can be skipped, else null.
-     * `select(paths)` -> Set of suites those changed paths would select (changed mode); without it only an identical tree counts.
-     */
-    reusable(suite, snap, env, select) {
-      const p = st.pass[suite], old = p && st.snaps[p.id];
-      if (!old || p.env !== env || now - p.at > TTL) return null;
-      const d = delta(old, snap);
-      if (!d.length) return { ...p, same: true };
-      return select && !select(d).has(suite) ? { ...p, same: false } : null;
+    allowed, snapshot, forget,
+    /** → { pass, at } when nothing that may matter changed since the suite passed, else null. */
+    reusable(suite, snap) {
+      const p = load()[suite], harmless = suites[suite].map(r => new RegExp(r));
+      if (!p || now() - p.at > maxAgeHours * 3600e3) return null;
+      return changedPaths(p.snap, snap).every(f => f !== '\0env' && harmless.some(re => re.test(f))) ? { pass: p.pass, at: p.at } : null;
     },
-    record(suite, snap, env, res) { const id = snapId(snap); st.snaps[id] = snap; st.pass[suite] = { id, env, at: now, ...res }; save(); },
-    forget(suite) { if (st.pass[suite]) { delete st.pass[suite]; save(); } },
+    /** `before` = snapshot from the start of the run. */
+    record(suite, before, { pass }) {
+      const after = snapshot();
+      if (!after || changedPaths(before, after).length) { forget(suite); return; }
+      const st = load(); st[suite] = { at: now(), pass, snap: after }; save(st);
+    },
   };
 }
 
-module.exports = { snapshot, snapId, delta, open, DIR, TTL };
+module.exports = { open, changedPaths };

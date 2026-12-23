@@ -5,31 +5,31 @@
 
 ## Scripts
 
-- `scripts/check.js` (122)
+- `scripts/check.js` (135)
 - `scripts/claude-usage.js` (29)
 - `scripts/code-map.js` (89)
-- `scripts/hygiene.js` (111)
+- `scripts/hygiene.js` (78)
 - `scripts/lib/changed.js` (45)
-- `scripts/lib/config.js` (88)
-- `scripts/lib/memo.js` (67)
+- `scripts/lib/config.js` (94)
+- `scripts/lib/memo.js` (78)
 - `scripts/lib/parse.js` (51)
-- `scripts/lib/queue.js` (126)
+- `scripts/lib/queue.js` (173)
 - `scripts/merge-branch.js` (95)
 - `scripts/revert-eol.js` (26)
-- `scripts/worktree.js` (129)
+- `scripts/worktree.js` (182)
 
 ## Docs and templates
 
 - `docs/handoff.md` (13)
 - `docs/pitfalls.md` (11)
 - `docs/self-heal-pipeline.md` (27)
-- `docs/test-queue.md` (37)
+- `docs/test-queue.md` (51)
 - `docs/token-economy.md` (28)
 - `docs/verification-registry.md` (13)
-- `docs/wave-manager.md` (45)
-- `docs/worker-brief.md` (30)
-- `docs/worktrees.md` (34)
-- `templates/agents.md` (39)
+- `docs/wave-manager.md` (59)
+- `docs/worker-brief.md` (31)
+- `docs/worktrees.md` (51)
+- `templates/agents.md` (41)
 - `templates/brief.md` (21)
 - `templates/CLAUDE.md` (37)
 - `templates/handoff.md` (10)
@@ -38,9 +38,9 @@
 
 ## CLI commands (worktree.js)
 
-- `add` → `scripts/worktree.js:90`
-- `remove` → `scripts/worktree.js:99`
-- `list` → `scripts/worktree.js:107`
+- `add` → `scripts/worktree.js:141`
+- `remove` → `scripts/worktree.js:150`
+- `list` → `scripts/worktree.js:160`
 
 ## Test suites
 

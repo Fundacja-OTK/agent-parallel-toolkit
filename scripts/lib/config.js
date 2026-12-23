@@ -52,6 +52,11 @@ function validate(cfg) {
       for (const s of r.suites || []) if (!(cfg.suites || {})[s]) fail(`changed.${key}: unknown suite "${s}"`);
     }
   }
+  for (const [s, list] of Object.entries((cfg.memo || {}).suites || {})) {
+    if (!(cfg.suites || {})[s]) fail(`memo.suites: unknown suite "${s}"`);
+    if (!Array.isArray(list)) fail(`memo.suites.${s}: must be an array of regular expressions (paths that cannot affect the suite)`);
+    for (const re of list) try { new RegExp(re); } catch (e) { fail(`memo.suites.${s}: bad regex ${re}`); }
+  }
   return cfg;
 }
 
@@ -78,7 +83,8 @@ function loadConfig({ cwd = process.cwd(), file } = {}) {
     defaultMode: raw.default || 'quick',
     changed: { always: [order[0]], unmatched: [order[0]], rules: [], extra: [], base: ['origin/main', 'main'], ...(raw.changed || {}) },
     queue: { name: 'agent-toolkit', pools: { cpu: 1, browser: 'cpus/4' }, staleMinutes: 15, maxWaitMinutes: 20, ...(raw.queue || {}) },
-    worktree: { dir: '../' + path.basename(root) + '-wt', branchPrefix: 'feat/', base: 'main', links: [], neverLink: ['.cache'], ...(raw.worktree || {}) },
+    worktree: { dir: '../' + path.basename(root) + '-wt', branchPrefix: 'feat/', base: 'main', links: [], neverLink: ['.cache'], reproducible: ['node_modules'], minIdleHours: 3, ...(raw.worktree || {}) },
+    memo: { suites: {}, skipIgnored: ['node_modules', '.cache'], maxAgeHours: 24, ...(raw.memo || {}) },
     merge: { after: [], tests: [], revertEolOnly: true, ...(raw.merge || {}) },
     map: { out: 'docs/MAP.md', sections: [], extract: [], ...(raw.map || {}) },
     hygiene: { tmpPrefixes: [], ...(raw.hygiene || {}) },

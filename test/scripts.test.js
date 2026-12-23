@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { makeRepo, writeFiles, git, runScript } = require('./helpers');
+const { makeRepo, writeFiles, git, runScript, tmpDir } = require('./helpers');
 
 const CONFIG = {
   suites: {
@@ -113,19 +113,88 @@ test('no secrets or private markers in the toolkit itself', () => {
   assert.deepEqual(hits, []);
 });
 
-test('check.js: pass memo skips an unchanged suite, --fresh runs it again', () => {
-  const dir = makeRepo(FILES);
-  const env = { AGENT_TOOLKIT_MEMO: '1', CI: '' };
-  assert.match(runScript('check.js', ['good'], dir, env).out, /good 2\/2 ok \(\d+s\)/);
-  const again = runScript('check.js', ['good'], dir, env).out;
-  assert.match(again, /passed .* ago, tree unchanged/);
-  assert.match(runScript('check.js', ['good', '--fresh'], dir, env).out, /good 2\/2 ok \(\d+s\)/);
+test('check.js: memo skips only in changed, --fresh runs again; default is off', () => {
+  const on = makeRepo({ ...FILES, 'agent-toolkit.json': { ...CONFIG, memo: { suites: { good: [] } } } }), env = { CI: '' };
+  writeFiles(on, { 'x.txt': '1' });
+  const run = (...a) => runScript('check.js', a, on, env).out;
+  run('changed', '--base', 'HEAD');
+  assert.match(run('changed', '--base', 'HEAD'), /good 2\/2 ok \(passed .* ago/);
+  assert.match(run('changed', '--base', 'HEAD', '--fresh'), /good 2\/2 ok \(\d+s\)/);
+  assert.match(run('good'), /good 2\/2 ok \(\d+s\)/);
+  writeFiles(on, { 'x.txt': '2' });
+  assert.match(run('changed', '--base', 'HEAD'), /good 2\/2 ok \(\d+s\)/);
 });
 
-test('hygiene.js: reports without changing anything', () => {
-  const dir = makeRepo(FILES);
-  const r = runScript('hygiene.js', ['wt', 'tmp'], dir);
-  assert.equal(r.status, 0);
-  assert.match(r.out, /worktrees: 0; removable 0/);
-  assert.match(r.out, /tmp: \d+ entries/);
+test('check.js --no-browser: no browser-pool run, one line with what was skipped; nothing left = exit 3', () => {
+  const cpu = { cmd: ['node', 'ok.js'], kind: 'pass-fail', pool: 'cpu' }, browser = { ...cpu, pool: 'browser' };
+  const repo = makeRepo({ ...FILES, 'agent-toolkit.json': { suites: { unit: { runs: [cpu] }, mixed: { runs: [cpu, browser] }, e2e: { runs: [browser] } }, modes: { full: ['unit', 'mixed', 'e2e'] } } });
+  let r = runScript('check.js', ['full', '--no-browser'], repo);
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /^unit 2\/2 ok/m); assert.match(r.out, /^mixed 2\/2 ok/m); assert.doesNotMatch(r.out, /^e2e/m);
+  assert.equal(r.out.trim().split('\n').pop(), 'skipped (--no-browser): mixed (partly) e2e');
+  r = runScript('check.js', ['e2e', '--no-browser'], repo);
+  assert.equal(r.status, 3, r.out);
+});
+
+test('check.js: no free slot in time → NOT RUN, exit 3', () => {
+  const dir = tmpDir(), repo = makeRepo({ ...FILES, 'agent-toolkit.json': { ...CONFIG, queue: { dir, pools: { browser: 1 }, adaptive: false, maxWaitMinutes: 0.001 } } });
+  writeFiles(dir, { 'slots/browser-0/pid': String(process.pid) });
+  const r = runScript('check.js', ['full'], repo, { AGENT_TOOLKIT_NOQUEUE: '' });
+  assert.equal(r.status, 3, r.out); assert.match(r.out, /NOT RUN: good bad — no free test slot/); assert.doesNotMatch(r.out, /2\/2/);
+});
+
+/** Makes a tree look untouched for two days (never through links). */
+function age(p) {
+  const st = fs.lstatSync(p); if (st.isSymbolicLink()) return;
+  if (st.isDirectory()) fs.readdirSync(p).forEach(n => age(path.join(p, n)));
+  const d = new Date(Date.now() - 48 * 3600e3); fs.utimesSync(p, d, d);
+}
+
+test('worktree.js prune: removes only finished worktrees inside worktree.dir, keeps everything doubtful', () => {
+  const repo = makeRepo({ ...FILES, '.gitignore': 'node_modules/\nlocal.json\n', 'agent-toolkit.json': { ...CONFIG, worktree: { dir: 'wt', links: ['node_modules'] } } });
+  writeFiles(repo, { 'node_modules/pkg/index.js': '1' });
+  const names = ['done', 'edited', 'untracked', 'ignored', 'hidden', 'ahead', 'merging', 'locked', 'recent', 'broken'], at = n => path.join(repo, 'wt', n);
+  for (const n of names) { git(repo, 'worktree', 'add', '-q', '-b', 'feat/' + n, at(n)); fs.symlinkSync(path.join(repo, 'node_modules'), path.join(at(n), 'node_modules'), 'junction'); }
+  git(repo, 'worktree', 'add', '-q', '-b', 'release', path.join(repo, 'other', 'release'));
+  const gitDir = n => git(at(n), 'rev-parse', '--absolute-git-dir');
+  writeFiles(at('edited'), { 'ok.js': 'x' }); writeFiles(at('untracked'), { 'new.js': 'x' }); writeFiles(at('ignored'), { 'local.json': '{}' });
+  git(at('hidden'), 'update-index', '--assume-unchanged', 'ok.js'); writeFiles(at('hidden'), { 'ok.js': 'x' });
+  writeFiles(at('ahead'), { 'c.js': '1' }); git(at('ahead'), 'add', 'c.js'); git(at('ahead'), 'commit', '-q', '-m', 'c');
+  writeFiles(gitDir('merging'), { MERGE_HEAD: git(repo, 'rev-parse', 'HEAD') + '\n' });
+  git(repo, 'worktree', 'lock', at('locked'));
+  writeFiles(gitDir('broken'), { index: 'garbage' });   // git status fails: must not be read as "clean"
+  names.forEach(n => { age(gitDir(n)); if (n !== 'recent') age(at(n)); }); age(path.join(repo, 'other'));
+  const report = runScript('hygiene.js', ['wt'], repo).out;   // same rules, report only
+  assert.match(report, /removable 1 .*\n {2}done\n/); assert.ok(fs.existsSync(at('done')), 'report changes nothing');
+  const r = runScript('worktree.js', ['prune', '--yes'], repo);
+  assert.ok(!fs.existsSync(at('done')), r.out);
+  for (const p of [...names.slice(1).map(at), path.join(repo, 'other', 'release')]) assert.ok(fs.existsSync(path.join(p, 'ok.js')), p + '\n' + r.out);
+  assert.ok(fs.existsSync(path.join(at('ignored'), 'node_modules/pkg/index.js')), 'links of kept worktrees stay');
+  assert.ok(fs.existsSync(path.join(repo, 'node_modules/pkg/index.js')));
+});
+
+test('worktree.js remove: refuses to lose work unless --discard; unmerged branch survives; no path tricks', () => {
+  const repo = makeRepo({ ...FILES, 'agent-toolkit.json': { ...CONFIG, worktree: { dir: 'wt' } } }), wt = path.join(repo, 'wt', 'x');
+  runScript('worktree.js', ['add', 'x'], repo);
+  writeFiles(wt, { 'draft.js': '1' });
+  let r = runScript('worktree.js', ['remove', 'x'], repo);
+  assert.equal(r.status, 1); assert.match(r.out, /kept x: 1 uncommitted files/);
+  git(wt, 'add', '-A'); git(wt, 'commit', '-q', '-m', 'c');
+  assert.match(runScript('worktree.js', ['remove', 'x', '--delete-branch'], repo).out, /not merged into main/);
+  assert.equal(runScript('worktree.js', ['remove', '..'], repo).status, 2);
+  r = runScript('worktree.js', ['remove', 'x', '--discard'], repo);
+  assert.equal(r.status, 0, r.out); assert.ok(!fs.existsSync(wt));
+  assert.ok(git(repo, 'branch', '--list', 'feat/x'), 'commits stay reachable');
+});
+
+test('hygiene.js: tmp removes only old run dirs of dead processes; --apply needs a section', () => {
+  const repo = makeRepo(FILES), tmp = tmpDir(), env = { TEMP: tmp, TMP: tmp, TMPDIR: tmp };
+  const dirs = ['agent-toolkit-run-999999999-1', `agent-toolkit-run-${process.pid}-1`, 'scoped_dir1_2', 'puppeteer_dev_chrome_profile-a', 'agent-toolkit-run-999999998-1'];
+  for (const d of dirs) { writeFiles(tmp, { [d + '/sub/x']: '1' }); age(path.join(tmp, d)); }
+  fs.writeFileSync(path.join(tmp, dirs[4], 'sub', 'x'), 'still written');
+  assert.equal(runScript('hygiene.js', ['--apply'], repo, env).status, 2);
+  assert.equal(runScript('hygiene.js', ['tmp', '--aply'], repo, env).status, 2);
+  assert.match(runScript('hygiene.js', [], repo, env).out, /older than 3 h: 1 /);
+  runScript('hygiene.js', ['tmp', '--apply'], repo, env);
+  assert.deepEqual(dirs.filter(d => fs.existsSync(path.join(tmp, d))), dirs.slice(1));
 });

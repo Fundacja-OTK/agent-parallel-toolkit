@@ -5,9 +5,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { selectSuites } = require('../scripts/lib/changed');
 const { parseOutput } = require('../scripts/lib/parse');
-const { createQueue, poolSize } = require('../scripts/lib/queue');
+const { createQueue, poolSize, goesBefore, QueueGaveUp } = require('../scripts/lib/queue');
 const { validate } = require('../scripts/lib/config');
-const { tmpDir } = require('./helpers');
+const memoLib = require('../scripts/lib/memo');
+const { tmpDir, makeRepo, writeFiles } = require('./helpers');
 
 const ORDER = ['unit', 'integ', 'e2e', 'flows'];
 const CHANGED = {
@@ -53,10 +54,10 @@ test('queue: pool size spec', () => {
 test('queue: slot is exclusive while the owner lives', () => {
   const dir = tmpDir();
   const a = createQueue({ dir, pools: { cpu: 1 }, maxWaitMinutes: 0, env: {} });
-  assert.equal(a.acquire('cpu'), 0);
+  a.acquire('cpu');
   const b = createQueue({ dir, pools: { cpu: 1 }, maxWaitMinutes: 0, env: {} });
   let waited = false;
-  b.acquire('cpu', () => { waited = true; });   // maxWaitMinutes 0 → gives up at once and runs anyway
+  assert.throws(() => b.acquire('cpu', () => { waited = true; }), QueueGaveUp);   // never runs without a slot
   assert.ok(waited, 'second run should have waited');
   assert.equal(a.status().length, 1);
   a.release();
@@ -101,19 +102,48 @@ test('queue: adaptive size adds a slot only with idle CPU and free memory', () =
   assert.equal(idleShare({ idle: 1, tot: 1 }, { idle: 1, tot: 1 }), null);
 });
 
-test('memo: unchanged tree and unrelated changes skip, related changes do not', () => {
-  const memo = require('../scripts/lib/memo');
-  const dir = tmpDir();
-  const a = { 'src/a.js': '1', 'README.md': 'x' };
-  const m = memo.open('/repo', dir);
-  m.record('unit', a, 'env', { pass: 3, total: 3, todo: 0 });
-  const only = suite => paths => new Set(paths.every(p => p.endsWith('.md')) ? [] : [suite]);
-  assert.equal(m.reusable('unit', a, 'env', null).same, true);
-  assert.equal(m.reusable('unit', a, 'other-env', null), null);
-  const docs = { ...a, 'README.md': 'y' }, code = { ...a, 'src/a.js': '2' };
-  assert.equal(m.reusable('unit', docs, 'env', null), null);                    // not changed mode: tree differs
-  assert.equal(m.reusable('unit', docs, 'env', only('unit')).same, false);      // changed mode: only docs differ
-  assert.equal(m.reusable('unit', code, 'env', only('unit')), null);
-  m.forget('unit');
-  assert.equal(memo.open('/repo', dir).reusable('unit', a, 'env', null), null);
+test('queue: priority first, then request time, then pid', () => {
+  const t = [{ pid: 1, since: 10 }, { pid: 2, since: 5 }, { pid: 3, since: 20, prio: 1 }, { pid: 4, since: 5 }];
+  assert.deepEqual(t.sort((a, b) => (goesBefore(a, b) ? -1 : 1)).map(x => x.pid), [3, 2, 4, 1]);
+});
+test('queue: a newcomer leaves a free slot to an earlier waiter; a priority run does not', () => {
+  const dir = tmpDir(), o = { dir, pools: { cpu: 1 }, adaptive: false, pollMs: 5, maxWaitMinutes: 0.002, alive: () => true };
+  fs.mkdirSync(path.join(dir, 'waiting'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'waiting', '111.json'), JSON.stringify({ pid: 111, pool: 'cpu', prio: 0, since: 1, key: 'x', run: 1 }));
+  assert.throws(() => createQueue({ ...o, pid: 222, env: {} }).acquire('cpu'), /no free test slot/);
+  const p = createQueue({ ...o, pid: 333, env: { AGENT_TOOLKIT_PRIORITY: '1' } });
+  p.acquire('cpu'); p.release();   // does not throw = got the slot
+  assert.deepEqual(p.tickets().map(t => t.pid), [111], 'own tickets are removed');
+});
+test('queue: a newer run from the same checkout replaces a waiting one, never one that already started or has priority', () => {
+  const dir = tmpDir(), o = { dir, pools: { cpu: 1, browser: 1 }, adaptive: false, pollMs: 5, maxWaitMinutes: 0.002, alive: () => true, key: 'repo' };
+  const newer = () => { fs.mkdirSync(path.join(dir, 'waiting'), { recursive: true }); fs.writeFileSync(path.join(dir, 'waiting', '999.json'), JSON.stringify({ pid: 999, pool: 'cpu', prio: 0, since: Date.now() + 1e6, key: 'repo', run: Date.now() + 1e6 })); };
+  const old = createQueue({ ...o, pid: 1, env: {} }), begun = createQueue({ ...o, pid: 2, env: {} }), merger = createQueue({ ...o, pid: 3, env: { AGENT_TOOLKIT_PRIORITY: '1' } });
+  begun.acquire('cpu'); begun.release(); newer();
+  assert.throws(() => old.acquire('cpu'), /replaced by a newer run/);
+  begun.acquire('browser'); begun.release();
+  merger.acquire('cpu'); merger.release();
+});
+
+test('memo: only listed suites in plain changed mode', () => {
+  assert.equal(memoLib.open('/repo', {}), null, 'off by default');
+  const m = memoLib.open('/repo', { suites: { e2e: [] } });
+  assert.equal(m.allowed(['changed'], 'e2e'), true);
+  for (const [w, s] of [[['changed'], 'security'], [['e2e'], 'e2e'], [['full'], 'e2e'], [['changed', 'full'], 'e2e'], [[], 'e2e']]) assert.equal(m.allowed(w, s), false, w + ' ' + s);
+});
+test('memo: any change counts except declared harmless paths; edits during the run, failures and parallel failures leave no record', () => {
+  const root = makeRepo({ 'src/shared.js': '1', 'tests/unit/a.test.js': '1', '.gitignore': 'local.json\n' }), dir = tmpDir(), env = { A: '1' };
+  const open = (e = env, now = Date.now) => memoLib.open(root, { suites: { e2e: ['^tests/unit/'] } }, { dir, env: e, now });
+  const m = open(), pass = () => { m.record('e2e', m.snapshot(), { pass: 2 }); assert.equal(m.reusable('e2e', m.snapshot()).pass, 2); };
+  pass();
+  writeFiles(root, { 'tests/unit/a.test.js': '2' });
+  assert.ok(m.reusable('e2e', m.snapshot()), 'declared harmless');
+  for (const f of ['src/shared.js', 'tests/helpers/new-mock.js', 'local.json', 'README.md']) { pass(); writeFiles(root, { [f]: 'changed' }); assert.equal(m.reusable('e2e', m.snapshot()), null, f); }
+  pass();
+  assert.equal(open({ A: '2' }).reusable('e2e', open({ A: '2' }).snapshot()), null, 'environment');
+  assert.equal(open(env, () => Date.now() + 25 * 3600e3).reusable('e2e', m.snapshot()), null, 'too old');
+  const before = m.snapshot(); writeFiles(root, { 'src/shared.js': 'edited while running' }); m.record('e2e', before, { pass: 2 });
+  assert.equal(m.reusable('e2e', m.snapshot()), null, 'the tested tree is not this tree');
+  pass(); open().forget('e2e'); m.record('other', m.snapshot(), { pass: 1 });
+  assert.equal(m.reusable('e2e', m.snapshot()), null, 'a failure recorded in parallel is not resurrected');
 });

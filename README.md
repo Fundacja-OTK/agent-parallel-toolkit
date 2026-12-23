@@ -10,13 +10,14 @@ tied to one vendor).
 
 | Problem | Fix |
 |---|---|
-| N agents start test runs at once; the machine thrashes; timeouts look like failures | **machine-wide test queue** shared by every checkout (`scripts/check.js`) |
+| N agents start test runs at once; the machine thrashes; timeouts look like failures | **machine-wide test queue** shared by every checkout: fair order, priority for the merger, gives up instead of piling on (`scripts/check.js`) |
 | Agents read thousands of log lines to find one failure | **one line per suite**, failures as names + a few lines |
-| Agents re-run a suite that already passed on an unchanged tree | **pass memo**: skipped when nothing relevant changed since it passed; `--fresh` overrides (`scripts/lib/memo.js`) |
-| Test leftovers (browser profiles, fixtures) pile up in the OS temp dir; merged worktrees linger | **per-run temp dirs** + `scripts/hygiene.js` (report first, `--apply` to clean) |
+| Agents re-run a suite that already passed on an unchanged tree | **pass memo** (opt-in, per suite): skipped in `changed` only if nothing but declared harmless paths changed; `--fresh` overrides (`scripts/lib/memo.js`) |
+| Test leftovers (browser profiles, fixtures) pile up in the OS temp dir; merged worktrees linger | **per-run temp dirs** + `scripts/hygiene.js` (report first, `<section> --apply` to clean) |
 | The wave manager launches workers into an exhausted usage window | **`scripts/claude-usage.js`**: subscription usage as percentages and reset times only |
 | Agents run every suite after every edit | **`changed` mode**: suites chosen from `git diff` via path rules |
 | Parallel agents edit the same files | **one package = one branch = one worktree** with an explicit file scope ([wave manager](docs/wave-manager.md)) |
+| Cleanup scripts delete somebody's unsaved work, notes or local config | **refusing cleanup**: only inside `worktree.dir`, any doubt = keep (`worktree.js prune`, `hygiene.js wt`) |
 | Removing a worktree on Windows deletes the main repo's `node_modules` through a junction | **safe worktrees** (`scripts/worktree.js`) |
 | Merge conflicts and generated files eat the context | **terse merges** with hunks only + regeneration after merge (`scripts/merge-branch.js`) |
 | Agents explore the tree file by file | **generated repo map** that cannot go stale (`scripts/code-map.js`) |
@@ -38,7 +39,7 @@ node scripts/check.js --list            # suites and modes
 node scripts/check.js changed           # what your diff needs, one line per suite
 node scripts/worktree.js add login-form # ../<repo>-wt/login-form on feat/login-form, node_modules linked
 node scripts/merge-branch.js feat/login-form e2e
-node scripts/worktree.js remove login-form --delete-branch
+node scripts/worktree.js remove login-form --delete-branch   # refuses if work would be lost
 node scripts/code-map.js                # docs/MAP.md for agents
 
 # 3. give agents the rules
@@ -54,7 +55,7 @@ unit 85/85 ok (6s)
 integ 41/42 FAIL (9s)
   ✖ refund keeps the original invoice number
     AssertionError: expected 'INV-2' to equal 'INV-1'
-e2e: waiting for a free test slot (other agents are testing), this suite takes ~40s
+e2e: waiting for a free test slot, position 2 (other agents are testing), this suite takes ~40s
 e2e 120/120 ok, queued 35s (77s)
 ```
 
@@ -67,10 +68,13 @@ See [`agent-toolkit.example.json`](agent-toolkit.example.json). Sections:
 - `order`, `modes` (`quick`, `full`, your own), `default`.
 - `changed` — `rules` (first match wins; `suites: null` = no tests), `extra` (all matches add), `unmatched`, `always`, `base`.
 - `queue` — `pools` (`cpu: 1`, `browser: "cpus/4"`), `staleMinutes`, `maxWaitMinutes`. `AGENT_TOOLKIT_NOQUEUE=1` or `--no-queue` disables.
+  `AGENT_TOOLKIT_PRIORITY=1` goes first (set by `merge-branch.js`). A run that gets no slot in time is reported as NOT RUN, exit code 3.
   Pools are adaptive: one extra slot opens while the machine is >=45% idle with >=4 GB free (`AGENT_TOOLKIT_ADAPT=0` = fixed size).
-  The pass memo can be disabled with `AGENT_TOOLKIT_MEMO=0` (it is always off when `CI` is set).
-- `hygiene` — `tmpPrefixes`: extra temp-dir prefixes that `scripts/hygiene.js tmp` may clean.
-- `worktree` — `dir`, `branchPrefix`, `base`, `links` (linked, not installed), `neverLink`.
+- `memo` — off by default. `suites`: `{ "e2e": ["^tests/unit/"] }` = suites that may be skipped, each with the paths that cannot affect it;
+  `skipIgnored`, `maxAgeHours`. Do not list suites that gate a deployment. `AGENT_TOOLKIT_MEMO=0` or `CI` disables it.
+- `hygiene` — `tmpPrefixes`: extra temp-dir prefixes that `scripts/hygiene.js tmp` may clean (only prefixes your own tests create).
+- `worktree` — `dir`, `branchPrefix`, `base`, `links` (linked, not installed), `neverLink`, `reproducible` (git-ignored
+  directories cleanup may delete), `minIdleHours`.
 - `merge` — `revertEolOnly`, `after` (regeneration steps that may commit listed paths), `tests`.
 - `map` — `out`, `sections` (files with line counts), `extract` (regex matches with `file:line`), `bigFile`.
 

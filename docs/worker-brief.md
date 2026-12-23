@@ -9,7 +9,8 @@ The brief is the only context a worker has. Every missing fact costs a round of 
 - **File scope**: files/dirs it may change, and what it must not touch (shared core, generated files, other packages' files).
 - **Already decided**: names, defaults, data shapes, decisions the owner made. Point to files to read instead of summarising them.
 - **Constraints**: security rules, no real external calls in tests, no personal data in output.
-- **Tests**: which suites to run while working; `check.js changed` once at the end; run in the background.
+- **Tests**: the narrow suite of its own files, in the background; at most `check.js changed --no-browser` once at the end. Never `full`:
+  the merger runs the wide suites.
 - **Report format and limit**: ≤ 15 lines — done / not verified / tests in one line / decisions for the owner. No file lists (they are in
   `git diff --stat`), no story of how it got there.
 

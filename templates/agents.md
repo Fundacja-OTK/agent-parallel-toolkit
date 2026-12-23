@@ -20,7 +20,8 @@
 ## Machine resources
 - Tests only through `node scripts/check.js …` (machine-wide queue). "waiting for a free test slot" is normal.
 - Don't wait idle: run tests in the background and continue (next file, docs, reviewing your diff).
-- Narrowest suite; `check.js changed` once at the end; no reruns without a code change.
+- Authors: narrowest suite of their own files; `check.js changed --no-browser` once at the end; never `full`; no reruns without a code change.
+- `NOT RUN` (exit 3) is not a pass. `AGENT_TOOLKIT_PRIORITY=1` is only for the merger.
 - Other heavy work (installs, builds, data generation): one at a time per agent; no deploy during your own e2e run.
 
 ## Tokens
@@ -29,6 +30,7 @@
 - Report ≤ 15 lines. New owner requirement for a running package → message that worker, not a new agent on the same files.
 
 ## Merging and deploying (main session or wave manager)
+- The merger never waits for subagents of its own: it takes the next ready branch, or returns one with a comment.
 - Small and priority packages first; after each merge the narrow suites; before a release `full`.
 - A harness warning about a worker's actions = review that branch's diff before merging.
 - After merging: `node scripts/worktree.js remove <name> --delete-branch`, update the HANDOFF.

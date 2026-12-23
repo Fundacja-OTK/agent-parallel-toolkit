@@ -14,7 +14,7 @@ describe it in the report.
 
 **Constraints**: <security rules>, no real external calls (use `<mock>`), no personal data in output, <migration number / ids assigned to you>.
 
-**Tests**: while working `node scripts/check.js <suite>` in the background; at the end `node scripts/check.js changed` once.
+**Tests**: while working `node scripts/check.js <suite>` in the background; at the end `node scripts/check.js changed --no-browser` once. No `full`: the merger runs the wide suites.
 Commit on your branch when green.
 
 **Report** (≤ 15 lines): done · not verified (also add to `docs/verification.md`) · tests in one line · decisions for the owner.

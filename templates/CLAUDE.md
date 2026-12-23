@@ -9,7 +9,7 @@
 
 ## Tools (save tokens)
 
-- Tests: `node scripts/check.js changed` after every change (suites picked from `git diff`); `quick` for logic; `full` before a release.
+- Tests: the narrow suite while working; `node scripts/check.js changed --no-browser` once at the end (suites picked from `git diff`); browser suites and `full` are run by whoever merges.
   One line per suite; `--verbose` only when needed. Run tests **in the background** and keep working; never rerun without a code change.
 - Only run tests through `check.js` — it holds a machine-wide queue shared by every agent on this computer.
 - Merge: `node scripts/merge-branch.js <branch> [suites]` (conflicts as hunks only, never pushes).
