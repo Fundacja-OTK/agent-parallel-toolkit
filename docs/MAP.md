@@ -5,12 +5,15 @@
 
 ## Scripts
 
-- `scripts/check.js` (95)
+- `scripts/check.js` (122)
+- `scripts/claude-usage.js` (29)
 - `scripts/code-map.js` (89)
+- `scripts/hygiene.js` (111)
 - `scripts/lib/changed.js` (45)
-- `scripts/lib/config.js` (87)
+- `scripts/lib/config.js` (88)
+- `scripts/lib/memo.js` (67)
 - `scripts/lib/parse.js` (51)
-- `scripts/lib/queue.js` (111)
+- `scripts/lib/queue.js` (126)
 - `scripts/merge-branch.js` (95)
 - `scripts/revert-eol.js` (26)
 - `scripts/worktree.js` (129)

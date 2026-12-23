@@ -88,3 +88,32 @@ test('config: validation catches typos', () => {
   assert.throws(() => validate({ suites: { unit: { runs: [{ cmd: ['node'] }] } }, modes: { quick: ['unti'] } }), /unknown suite/);
   assert.throws(() => validate({ suites: { u: { runs: [{ cmd: ['x'] }] } }, changed: { rules: [{ match: '(', suites: [] }] } }), /bad regex/);
 });
+
+test('queue: adaptive size adds a slot only with idle CPU and free memory', () => {
+  const { adaptiveSize, idleShare } = require('../scripts/lib/queue');
+  const GB = 2 ** 30;
+  assert.equal(adaptiveSize(1, { idle: 0.9, freeMem: 8 * GB }), 2);
+  assert.equal(adaptiveSize(1, { idle: 0.2, freeMem: 8 * GB }), 1);
+  assert.equal(adaptiveSize(1, { idle: 0.9, freeMem: 1 * GB }), 1);
+  assert.equal(adaptiveSize(1, { idle: null, freeMem: 8 * GB }), 1);
+  assert.equal(adaptiveSize(6, { idle: 0.9, freeMem: 8 * GB }), 8);
+  assert.equal(idleShare({ idle: 0, tot: 0 }, { idle: 50, tot: 100 }), 0.5);
+  assert.equal(idleShare({ idle: 1, tot: 1 }, { idle: 1, tot: 1 }), null);
+});
+
+test('memo: unchanged tree and unrelated changes skip, related changes do not', () => {
+  const memo = require('../scripts/lib/memo');
+  const dir = tmpDir();
+  const a = { 'src/a.js': '1', 'README.md': 'x' };
+  const m = memo.open('/repo', dir);
+  m.record('unit', a, 'env', { pass: 3, total: 3, todo: 0 });
+  const only = suite => paths => new Set(paths.every(p => p.endsWith('.md')) ? [] : [suite]);
+  assert.equal(m.reusable('unit', a, 'env', null).same, true);
+  assert.equal(m.reusable('unit', a, 'other-env', null), null);
+  const docs = { ...a, 'README.md': 'y' }, code = { ...a, 'src/a.js': '2' };
+  assert.equal(m.reusable('unit', docs, 'env', null), null);                    // not changed mode: tree differs
+  assert.equal(m.reusable('unit', docs, 'env', only('unit')).same, false);      // changed mode: only docs differ
+  assert.equal(m.reusable('unit', code, 'env', only('unit')), null);
+  m.forget('unit');
+  assert.equal(memo.open('/repo', dir).reusable('unit', a, 'env', null), null);
+});

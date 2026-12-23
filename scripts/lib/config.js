@@ -81,6 +81,7 @@ function loadConfig({ cwd = process.cwd(), file } = {}) {
     worktree: { dir: '../' + path.basename(root) + '-wt', branchPrefix: 'feat/', base: 'main', links: [], neverLink: ['.cache'], ...(raw.worktree || {}) },
     merge: { after: [], tests: [], revertEolOnly: true, ...(raw.merge || {}) },
     map: { out: 'docs/MAP.md', sections: [], extract: [], ...(raw.map || {}) },
+    hygiene: { tmpPrefixes: [], ...(raw.hygiene || {}) },
   };
 }
 

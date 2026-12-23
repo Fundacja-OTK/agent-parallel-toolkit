@@ -112,3 +112,20 @@ test('no secrets or private markers in the toolkit itself', () => {
   const hits = walk(root).filter(f => bad.test(fs.readFileSync(f, 'utf8'))).map(f => path.relative(root, f));
   assert.deepEqual(hits, []);
 });
+
+test('check.js: pass memo skips an unchanged suite, --fresh runs it again', () => {
+  const dir = makeRepo(FILES);
+  const env = { AGENT_TOOLKIT_MEMO: '1', CI: '' };
+  assert.match(runScript('check.js', ['good'], dir, env).out, /good 2\/2 ok \(\d+s\)/);
+  const again = runScript('check.js', ['good'], dir, env).out;
+  assert.match(again, /passed .* ago, tree unchanged/);
+  assert.match(runScript('check.js', ['good', '--fresh'], dir, env).out, /good 2\/2 ok \(\d+s\)/);
+});
+
+test('hygiene.js: reports without changing anything', () => {
+  const dir = makeRepo(FILES);
+  const r = runScript('hygiene.js', ['wt', 'tmp'], dir);
+  assert.equal(r.status, 0);
+  assert.match(r.out, /worktrees: 0; removable 0/);
+  assert.match(r.out, /tmp: \d+ entries/);
+});

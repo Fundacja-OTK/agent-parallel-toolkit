@@ -23,7 +23,16 @@ function poolSize(spec, cpus = os.cpus().length) {
   return n >= 1 ? Math.floor(n) : 1;
 }
 
-function createQueue({ name = 'agent-toolkit', pools = { cpu: 1 }, staleMinutes = 15, maxWaitMinutes = 20, dir, alive = isAlive, env = process.env } = {}) {
+const cpuTimes = () => os.cpus().reduce((a, c) => { const t = c.times; a.idle += t.idle; a.tot += t.user + t.nice + t.sys + t.idle + t.irq; return a; }, { idle: 0, tot: 0 });
+/** Idle share (0-1) between two cpuTimes() samples, or null when the interval is empty. */
+const idleShare = (a, b) => (a && b && b.tot - a.tot > 0 ? (b.idle - a.idle) / (b.tot - a.tot) : null);
+/** Adaptive capacity: the base pool always works; one extra slot (more for big pools) only when the machine has headroom. */
+function adaptiveSize(baseSize, { idle = null, freeMem = os.freemem(), minIdle = 0.45, minFreeGb = 4 } = {}) {
+  const spare = idle != null && idle >= minIdle && freeMem >= minFreeGb * 2 ** 30;
+  return spare ? baseSize + Math.max(1, Math.floor(baseSize / 3)) : baseSize;
+}
+
+function createQueue({ name = 'agent-toolkit', pools = { cpu: 1 }, staleMinutes = 15, maxWaitMinutes = 20, dir, alive = isAlive, env = process.env, adaptive = true } = {}) {
   const base = dir || path.join(os.tmpdir(), `${name}-queue`);
   const slotsDir = path.join(base, 'slots');
   const statsFile = path.join(base, 'durations.json');
@@ -41,8 +50,14 @@ function createQueue({ name = 'agent-toolkit', pools = { cpu: 1 }, staleMinutes 
     }
   }
 
+  let prevCpu = null;
   function tryAcquire(pool) {
-    const size = poolSize(pools[pool] ?? 1);
+    const baseSize = poolSize(pools[pool] ?? 1);
+    const now = cpuTimes();
+    const size = adaptive && env.AGENT_TOOLKIT_ADAPT !== '0' ? adaptiveSize(baseSize, { idle: idleShare(prevCpu, now) }) : baseSize;
+    prevCpu = now;
+    const scan = adaptive ? baseSize + Math.max(1, Math.floor(baseSize / 3)) : baseSize;   // also reaps stale slots above the current capacity
+    for (let i = size; i < scan; i++) { const s = path.join(slotsDir, `${pool}-${i}`); if (fs.existsSync(s) && stale(s)) { try { fs.rmSync(s, { recursive: true, force: true }); } catch (e) { /* ok */ } } }
     fs.mkdirSync(slotsDir, { recursive: true });
     for (let i = 0; i < size; i++) {
       const slot = path.join(slotsDir, `${pool}-${i}`);
@@ -108,4 +123,4 @@ function createQueue({ name = 'agent-toolkit', pools = { cpu: 1 }, staleMinutes 
   return { acquire, release, status, recordDuration, estimate, dir: base, disabled };
 }
 
-module.exports = { createQueue, poolSize, isAlive };
+module.exports = { createQueue, poolSize, adaptiveSize, idleShare, cpuTimes, isAlive };

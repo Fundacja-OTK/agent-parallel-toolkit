@@ -12,6 +12,9 @@ tied to one vendor).
 |---|---|
 | N agents start test runs at once; the machine thrashes; timeouts look like failures | **machine-wide test queue** shared by every checkout (`scripts/check.js`) |
 | Agents read thousands of log lines to find one failure | **one line per suite**, failures as names + a few lines |
+| Agents re-run a suite that already passed on an unchanged tree | **pass memo**: skipped when nothing relevant changed since it passed; `--fresh` overrides (`scripts/lib/memo.js`) |
+| Test leftovers (browser profiles, fixtures) pile up in the OS temp dir; merged worktrees linger | **per-run temp dirs** + `scripts/hygiene.js` (report first, `--apply` to clean) |
+| The wave manager launches workers into an exhausted usage window | **`scripts/claude-usage.js`**: subscription usage as percentages and reset times only |
 | Agents run every suite after every edit | **`changed` mode**: suites chosen from `git diff` via path rules |
 | Parallel agents edit the same files | **one package = one branch = one worktree** with an explicit file scope ([wave manager](docs/wave-manager.md)) |
 | Removing a worktree on Windows deletes the main repo's `node_modules` through a junction | **safe worktrees** (`scripts/worktree.js`) |
@@ -64,6 +67,9 @@ See [`agent-toolkit.example.json`](agent-toolkit.example.json). Sections:
 - `order`, `modes` (`quick`, `full`, your own), `default`.
 - `changed` — `rules` (first match wins; `suites: null` = no tests), `extra` (all matches add), `unmatched`, `always`, `base`.
 - `queue` — `pools` (`cpu: 1`, `browser: "cpus/4"`), `staleMinutes`, `maxWaitMinutes`. `AGENT_TOOLKIT_NOQUEUE=1` or `--no-queue` disables.
+  Pools are adaptive: one extra slot opens while the machine is >=45% idle with >=4 GB free (`AGENT_TOOLKIT_ADAPT=0` = fixed size).
+  The pass memo can be disabled with `AGENT_TOOLKIT_MEMO=0` (it is always off when `CI` is set).
+- `hygiene` — `tmpPrefixes`: extra temp-dir prefixes that `scripts/hygiene.js tmp` may clean.
 - `worktree` — `dir`, `branchPrefix`, `base`, `links` (linked, not installed), `neverLink`.
 - `merge` — `revertEolOnly`, `after` (regeneration steps that may commit listed paths), `tests`.
 - `map` — `out`, `sections` (files with line counts), `extract` (regex matches with `file:line`), `bigFile`.
